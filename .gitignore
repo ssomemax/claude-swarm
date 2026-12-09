@@ -1,0 +1,6 @@
+.DS_Store
+Thumbs.db
+*.bak.*
+*.log
+.claude/state.md
+.claude/settings.local.json

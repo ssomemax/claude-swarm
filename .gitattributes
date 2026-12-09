@@ -1,0 +1,5 @@
+# 强制 Bash 脚本保持 LF 换行，防止 Windows Git 检出转为 CRLF 导致 Git Bash 报错
+scripts/bin/* text eol=lf
+*.sh text eol=lf
+*.mjs text eol=lf
+*.ps1 text eol=crlf

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# codex-worker: 在工作树沙箱内调用 OpenAI Codex CLI 执行成块后端/算法/数据处理任务
+# 特性：
+#   - 使用 -o 仅返回 session_id + git diff --stat + 最终结论（全量日志落盘，省 80%+ Claude 上下文）
+#   - 支持 --effort / --xhigh / --high / --resume，无需环境变量前缀，永久命中白名单
+# 用法:
+#   codex-worker [--effort high|xhigh] [--model <模型>] <工作树目录> "<任务>"
+#   codex-worker --resume <会话ID> <工作树目录> "<追加指令>"
+
+EFFORT="${CODEX_EFFORT:-xhigh}"
+MODEL="${CODEX_MODEL:-}"
+RESUME_ID=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --resume)
+      RESUME_ID="${2:?请提供会话 ID}"
+      shift 2
+      ;;
+    --effort)
+      EFFORT="${2:?请提供推理深度 (low|medium|high|xhigh)}"
+      shift 2
+      ;;
+    --xhigh)
+      EFFORT="xhigh"
+      shift
+      ;;
+    --high)
+      EFFORT="high"
+      shift
+      ;;
+    --model)
+      MODEL="${2:?请提供模型名}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+WORKDIR="${1:?用法: codex-worker [--effort high|xhigh] [--resume <会话ID>] <工作树目录> '<任务>'}"
+TASK="${2:?请提供任务描述}"
+
+CODEX_BIN="$(command -v codex || true)"
+if [[ -z "$CODEX_BIN" && -n "${APPDATA:-}" ]]; then
+  CANDIDATE="$(cygpath -u "${APPDATA}\\npm\\codex" 2>/dev/null || true)"
+  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
+    CODEX_BIN="$CANDIDATE"
+  fi
+fi
+if [[ -z "$CODEX_BIN" ]]; then
+  echo "错误：未找到 codex CLI，请先运行 npm install -g @openai/codex 并登录 ChatGPT Plus。" >&2
+  exit 1
+fi
+
+MODEL_ARGS=()
+if [[ -n "$MODEL" ]]; then
+  MODEL_ARGS=(-m "$MODEL")
+fi
+
+TMP_BASE="${TMPDIR:-/tmp}"
+RUN_TAG="codex-worker-$$-$(date +%s)"
+LOG_FILE="${TMP_BASE}/${RUN_TAG}.log"
+LAST_MSG_FILE="${TMP_BASE}/${RUN_TAG}.last.md"
+
+if command -v cygpath >/dev/null 2>&1; then
+  LOG_FILE_WIN="$(cygpath -w "$LOG_FILE")"
+  LAST_MSG_WIN="$(cygpath -w "$LAST_MSG_FILE")"
+else
+  LOG_FILE_WIN="$LOG_FILE"
+  LAST_MSG_WIN="$LAST_MSG_FILE"
+fi
+
+cd "$WORKDIR"
+
+RC=0
+if [[ -n "$RESUME_ID" ]]; then
+  printf '%s\n' "$TASK" | "$CODEX_BIN" exec resume "$RESUME_ID" -o "$LAST_MSG_WIN" - >"$LOG_FILE" 2>&1 || RC=$?
+else
+  WRAPPED_TASK="[执行约束：独立完成编码与本地自测，严禁调用外部递归规划 MCP，交回时精简列出改动文件、测试结果与边界假设]
+
+${TASK}"
+  "$CODEX_BIN" exec \
+    "${MODEL_ARGS[@]}" \
+    -c "model_reasoning_effort=\"${EFFORT}\"" \
+    -s workspace-write \
+    --approve-for-me \
+    -o "$LAST_MSG_WIN" \
+    "$WRAPPED_TASK" >"$LOG_FILE" 2>&1 || RC=$?
+fi
+
+SESSION_ID="$(grep -m1 -oE 'session id: [0-9a-fA-F-]+' "$LOG_FILE" 2>/dev/null | awk '{print $3}' || true)"
+if [[ -z "$SESSION_ID" && -n "$RESUME_ID" ]]; then
+  SESSION_ID="$RESUME_ID"
+fi
+
+if [[ "$RC" -ne 0 ]]; then
+  echo "codex-worker 执行失败 (exit=${RC}, session_id=${SESSION_ID:-unknown})" >&2
+  echo "完整日志: ${LOG_FILE_WIN}" >&2
+  echo "=== 日志末尾 40 行 ===" >&2
+  tail -n 40 "$LOG_FILE" >&2 || true
+  exit "$RC"
+fi
+
+echo "=== codex-worker 回执 ==="
+echo "session_id: ${SESSION_ID:-unknown}"
+echo "full_log: ${LOG_FILE_WIN}"
+
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  DIFF_STAT="$(git diff --stat 2>/dev/null || true)"
+  if [[ -n "$DIFF_STAT" ]]; then
+    echo "=== git diff --stat ==="
+    printf '%s\n' "$DIFF_STAT"
+  fi
+fi
+
+echo "=== 最终结论 ==="
+if [[ -s "$LAST_MSG_FILE" ]]; then
+  cat "$LAST_MSG_FILE"
+else
+  tail -n 40 "$LOG_FILE"
+fi
+rm -f "$LAST_MSG_FILE"

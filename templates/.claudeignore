@@ -1,0 +1,41 @@
+# 默认 .claudeignore（由 SessionStart Hook 自动补齐，不覆盖项目已有文件）
+# 屏蔽依赖与构建产物，保护 Token 额度
+node_modules/
+.pnpm-store/
+.yarn/
+.next/
+.nuxt/
+.svelte-kit/
+.turbo/
+.vite/
+dist/
+build/
+out/
+coverage/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.pyc
+*.pyo
+
+# 锁文件、临时状态与大型静态/数据文件
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+uv.lock
+poetry.lock
+.claude/state.md
+*.min.js
+*.min.css
+*.map
+*.log
+*.parquet
+*.sqlite
+*.db
+data/
+datasets/
+checkpoints/
+weights/

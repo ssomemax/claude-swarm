@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# agy-ask: 让 Gemini (Antigravity CLI) 以严格只读模式担任独立方案师、文案顾问或长日志/文档摘要员
+# 用法:
+#   agy-ask <目录> "<任务>"
+#   agy-ask --copy <目录> "<任务>"      # 交互与文案顾问模式
+#   agy-ask --summary <目录> "<任务>"   # 长日志/文档/陌生模块 200 字以内摘要模式
+
+MODE="plan_consult"
+MODEL="${AGY_MODEL:-gemini-4-neon-high}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --copy)
+      MODE="copy_review"
+      shift
+      ;;
+    --summary)
+      MODE="summary"
+      shift
+      ;;
+    --model)
+      MODEL="${2:?请提供模型名}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+TARGET_DIR="${1:?用法: agy-ask [--copy|--summary] [--model <模型>] <目录> '<任务>'}"
+TASK="${2:?请提供任务描述}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SETTINGS_FILE="${SCRIPT_DIR}/agy-readonly.json"
+
+AGY_BIN="$(command -v agy || command -v agy.EXE || true)"
+if [[ -z "$AGY_BIN" && -n "${LOCALAPPDATA:-}" ]]; then
+  CANDIDATE="$(cygpath -u "${LOCALAPPDATA}\\agy\\bin\\agy.EXE" 2>/dev/null || true)"
+  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
+    AGY_BIN="$CANDIDATE"
+  fi
+fi
+if [[ -z "$AGY_BIN" ]]; then
+  echo "错误：未找到 agy CLI，请先确认 Antigravity CLI 已安装并加入 PATH。" >&2
+  exit 1
+fi
+
+SETTINGS_ARGS=()
+if [[ -f "$SETTINGS_FILE" ]]; then
+  if command -v cygpath >/dev/null 2>&1; then
+    SETTINGS_FILE="$(cygpath -w "$SETTINGS_FILE")"
+  fi
+  SETTINGS_ARGS=(--settings "$SETTINGS_FILE")
+fi
+
+if [[ "$MODE" == "copy_review" ]]; then
+  PROMPT="【角色：交互与文案顾问（只读模式，严禁修改任何文件）】
+请严格站在非技术终端用户的视角审查以下界面文案与交互：
+1. 状态标签控制在 2-4 字，去掉解释性废话和内部术语；
+2. 用对比表格「位置 | 原文案 | 问题 | 建议改为」给出可直接替换的精简方案；
+3. 未经源码核实的信息标注 [推测]，回复尽量精炼。
+
+待审查内容：
+${TASK}"
+elif [[ "$MODE" == "summary" ]]; then
+  PROMPT="【角色：信息压缩助手（只读模式，严禁修改任何文件）】
+请阅读目标内容并严格压缩为 200 字以内的结构化要点：
+- 仅保留关键路径、核心结论、错误根因或关键字段；
+- 禁止粘贴大段原文；
+- 未经核实之处标注 [推测]。
+
+任务内容：
+${TASK}"
+else
+  PROMPT="【角色：独立全栈方案架构师（只读模式，严禁修改任何文件）】
+请独立阅读相关目录与代码后，给出你的完整技术方案、数据结构/接口建议与潜在风险。
+要求：先给明确结论，再列核心取舍、盲点与替代方案，控制篇幅不堆废话；不确定之处标注 [推测]。
+
+需求与背景：
+${TASK}"
+fi
+
+cd "$TARGET_DIR"
+
+exec "$AGY_BIN" \
+  -p "$PROMPT" \
+  --mode plan \
+  --model "$MODEL" \
+  --output-format text \
+  "${SETTINGS_ARGS[@]}"

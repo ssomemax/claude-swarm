@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# codex-review: 合入前的两级代码审查门禁（基于 codex exec -s read-only + -o 输出降噪）
+# 用法:
+#   codex-review [--xhigh|--effort <level>] [--uncommitted] <仓库目录> [基准分支，默认 main]
+
+EFFORT="${CODEX_EFFORT:-high}"
+MODEL="${CODEX_REVIEW_MODEL:-}"
+UNCOMMITTED=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --uncommitted)
+      UNCOMMITTED=1
+      shift
+      ;;
+    --xhigh)
+      EFFORT="xhigh"
+      shift
+      ;;
+    --high)
+      EFFORT="high"
+      shift
+      ;;
+    --effort)
+      EFFORT="${2:?请提供推理深度 (low|medium|high|xhigh)}"
+      shift 2
+      ;;
+    --model)
+      MODEL="${2:?请提供模型名}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+WORKDIR="${1:?用法: codex-review [--xhigh] [--uncommitted] <仓库目录> [基准分支]}"
+BASE_BRANCH="${2:-main}"
+
+CODEX_BIN="$(command -v codex || true)"
+if [[ -z "$CODEX_BIN" && -n "${APPDATA:-}" ]]; then
+  CANDIDATE="$(cygpath -u "${APPDATA}\\npm\\codex" 2>/dev/null || true)"
+  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
+    CODEX_BIN="$CANDIDATE"
+  fi
+fi
+if [[ -z "$CODEX_BIN" ]]; then
+  echo "错误：未找到 codex CLI。" >&2
+  exit 1
+fi
+
+MODEL_ARGS=()
+if [[ -n "$MODEL" ]]; then
+  MODEL_ARGS=(-m "$MODEL")
+fi
+
+TMP_BASE="${TMPDIR:-/tmp}"
+RUN_TAG="codex-review-$$-$(date +%s)"
+LOG_FILE="${TMP_BASE}/${RUN_TAG}.log"
+LAST_MSG_FILE="${TMP_BASE}/${RUN_TAG}.last.md"
+
+if command -v cygpath >/dev/null 2>&1; then
+  LOG_FILE_WIN="$(cygpath -w "$LOG_FILE")"
+  LAST_MSG_WIN="$(cygpath -w "$LAST_MSG_FILE")"
+else
+  LOG_FILE_WIN="$LOG_FILE"
+  LAST_MSG_WIN="$LAST_MSG_FILE"
+fi
+
+cd "$WORKDIR"
+
+if [[ "$UNCOMMITTED" -eq 1 ]]; then
+  SCOPE_DESC="当前工作区未提交变更（含已暂存、未暂存与未跟踪文件）"
+  DIFF_HEADER="$(git status --short)"
+  DIFF_CONTENT="$(git diff HEAD 2>/dev/null || git diff)"
+  if [[ -z "$DIFF_HEADER" && -z "$DIFF_CONTENT" ]]; then
+    echo "无未提交变更，跳过审查。"
+    exit 0
+  fi
+else
+  SCOPE_DESC="相对 ${BASE_BRANCH} 分支的提交差异 (${BASE_BRANCH}...HEAD)"
+  DIFF_HEADER="$(git diff --stat "${BASE_BRANCH}...HEAD")"
+  DIFF_CONTENT="$(git diff "${BASE_BRANCH}...HEAD")"
+  if [[ -z "$DIFF_CONTENT" ]]; then
+    echo "相对 ${BASE_BRANCH} 无待审查变更，跳过审查。"
+    exit 0
+  fi
+fi
+
+RC=0
+{
+  cat <<EOF
+你是冷酷的资深代码审查员。你处于只读沙箱中，严禁调用外部递归规划 MCP，请结合仓库上下文审查以下变更：
+审查范围：${SCOPE_DESC}
+
+【P0 阻塞级】：仅包含会算错钱/数据损坏、越权/鉴权绕过、泄露凭据、发错外部消息、导致线上崩溃的严重问题，必须写明具体触发路径与复现条件。
+【P1 建议级】：其余可读性、风格、重构建议或极极端边界情况，仅记录建议，不阻塞合入。
+输出要求：简洁直接，先给出 P0 数量与明细（无则写“P0: 0”），再列 P1，控制在 30 行以内。
+
+=== 变更概览 ===
+${DIFF_HEADER}
+
+=== Diff 内容（若过长可自行在只读沙箱中用 git diff/read_file 补充核对） ===
+EOF
+  printf '%s\n' "$DIFF_CONTENT" | awk 'NR<=1500'
+} | "$CODEX_BIN" exec \
+  "${MODEL_ARGS[@]}" \
+  -c "model_reasoning_effort=\"${EFFORT}\"" \
+  -s read-only \
+  -o "$LAST_MSG_WIN" \
+  - >"$LOG_FILE" 2>&1 || RC=$?
+
+if [[ "$RC" -ne 0 ]]; then
+  echo "codex-review 执行失败 (exit=${RC}, effort=${EFFORT})" >&2
+  echo "完整日志: ${LOG_FILE_WIN}" >&2
+  echo "=== 日志末尾 40 行 ===" >&2
+  tail -n 40 "$LOG_FILE" >&2 || true
+  exit "$RC"
+fi
+
+echo "=== codex-review 结论 (effort=${EFFORT}) ==="
+if [[ -s "$LAST_MSG_FILE" ]]; then
+  cat "$LAST_MSG_FILE"
+else
+  tail -n 40 "$LOG_FILE"
+fi
+echo ""
+echo "(full_log: ${LOG_FILE_WIN})"
+rm -f "$LAST_MSG_FILE"

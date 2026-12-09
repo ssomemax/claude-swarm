@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "read_file(*)",
+      "command(regex:(Get-ChildItem|Get-Content|Select-String|dir|ls|cat|head|tail|wc|find|tree|rg|findstr|grep|git (status|diff|log|show|grep|ls-files|branch))( .*)?)"
+    ],
+    "deny": [
+      "write_file(*)",
+      "execute_url(*)",
+      "download_url(*)"
+    ]
+  }
+}

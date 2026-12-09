@@ -1,0 +1,59 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(agy-ask *)",
+      "Bash(codex-worker *)",
+      "Bash(codex-review *)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git grep *)",
+      "Bash(git branch *)",
+      "Bash(npm test)",
+      "Bash(npm run test *)",
+      "Bash(npm run lint)",
+      "Bash(npm run build)",
+      "Bash(npm run typecheck)",
+      "Bash(pnpm test)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm build)",
+      "Bash(npx vitest *)",
+      "Bash(npx tsc *)",
+      "Bash(pytest *)",
+      "Bash(python -m pytest *)",
+      "Bash(uv run pytest *)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git merge *)",
+      "Bash(npm publish *)"
+    ],
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(git reset --hard *)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*secret*)",
+      "Read(**/node_modules/**)",
+      "Read(**/.next/**)",
+      "Read(**/dist/**)",
+      "Read(**/build/**)",
+      "Read(**/.venv/**)",
+      "Read(**/__pycache__/**)",
+      "Edit(**/package-lock.json)",
+      "Edit(**/pnpm-lock.yaml)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"__BOOTSTRAP_SCRIPT_PATH__\""
+          }
+        ]
+      }
+    ]
+  }
+}
