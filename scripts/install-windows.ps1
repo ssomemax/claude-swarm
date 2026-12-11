@@ -21,11 +21,12 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $LocalBin = Join-Path $env:USERPROFILE ".local\bin"
 $ClaudeDir = Join-Path $env:USERPROFILE ".claude"
+$ClaudeWorkbenchSkillDir = Join-Path $ClaudeDir "skills\workbench"
 $CodexDir = Join-Path $env:USERPROFILE ".codex"
 $GeminiDir = Join-Path $env:USERPROFILE ".gemini"
 $TemplateDst = Join-Path $ProjectsRoot "_claude-template"
 
-New-Item -ItemType Directory -Force -Path $LocalBin, $ClaudeDir, $CodexDir, $GeminiDir, $ProjectsRoot, $TemplateDst | Out-Null
+New-Item -ItemType Directory -Force -Path $LocalBin, $ClaudeDir, $ClaudeWorkbenchSkillDir, $CodexDir, $GeminiDir, $ProjectsRoot, $TemplateDst | Out-Null
 
 function Backup-IfExists($Path) {
     if (Test-Path $Path) {
@@ -36,7 +37,7 @@ function Backup-IfExists($Path) {
 }
 
 # 1. 安装调度脚本（UTF-8 无 BOM + LF 换行）与只读策略
-foreach ($name in @("agy-ask", "codex-worker", "codex-review")) {
+foreach ($name in @("agy-ask", "codex-ask", "codex-worker", "codex-review")) {
     $src = Join-Path $RepoRoot "scripts\bin\$name"
     $dst = Join-Path $LocalBin $name
     $content = ([System.IO.File]::ReadAllText($src, $Utf8NoBom)) -replace "`r`n", "`n"
@@ -50,16 +51,21 @@ Write-Host "[OK] 已安装只读策略: $(Join-Path $LocalBin 'agy-readonly.json
 Copy-Item -Path (Join-Path $RepoRoot "templates\.claudeignore") -Destination (Join-Path $TemplateDst ".claudeignore") -Force
 Copy-Item -Path (Join-Path $RepoRoot "templates\session-bootstrap.mjs") -Destination (Join-Path $TemplateDst "session-bootstrap.mjs") -Force
 
+$ProjectsAgentsDst = Join-Path $ProjectsRoot "AGENTS.md"
+Backup-IfExists $ProjectsAgentsDst
+Copy-Item -Path (Join-Path $RepoRoot "templates\PROJECTS_AGENTS.md") -Destination $ProjectsAgentsDst -Force
+
 $ProjectsClaudeDst = Join-Path $ProjectsRoot "CLAUDE.md"
 Backup-IfExists $ProjectsClaudeDst
 Copy-Item -Path (Join-Path $RepoRoot "templates\PROJECTS_CLAUDE.md") -Destination $ProjectsClaudeDst -Force
-Write-Host "[OK] 已部署工作区公共规范与 Hook 模板: $ProjectsRoot"
+Write-Host "[OK] 已部署工作区公共规范 (AGENTS.md / CLAUDE.md) 与 Hook 模板: $ProjectsRoot"
 
-# 3. 备份并部署三套全局角色规则
+# 3. 备份并部署三套全局角色规则与按需 workbench 技能
 $RuleMap = @(
-    @{ Src = "templates\CLAUDE.global.md"; Dst = (Join-Path $ClaudeDir "CLAUDE.md") },
-    @{ Src = "templates\CODEX_AGENTS.md";  Dst = (Join-Path $CodexDir "AGENTS.md") },
-    @{ Src = "templates\GEMINI.md";        Dst = (Join-Path $GeminiDir "GEMINI.md") }
+    @{ Src = "templates\CLAUDE.global.md";    Dst = (Join-Path $ClaudeDir "CLAUDE.md") },
+    @{ Src = "templates\WORKBENCH_SKILL.md";  Dst = (Join-Path $ClaudeWorkbenchSkillDir "SKILL.md") },
+    @{ Src = "templates\CODEX_AGENTS.md";     Dst = (Join-Path $CodexDir "AGENTS.md") },
+    @{ Src = "templates\GEMINI.md";           Dst = (Join-Path $GeminiDir "GEMINI.md") }
 )
 foreach ($item in $RuleMap) {
     Backup-IfExists $item.Dst

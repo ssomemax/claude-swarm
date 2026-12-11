@@ -3,18 +3,31 @@ set -euo pipefail
 
 # codex-worker: 在工作树沙箱内调用 OpenAI Codex CLI 执行成块后端/算法/数据处理任务
 # 特性：
+#   - 默认开启脏目录拦截：目标 Git 工作树存在未提交改动时拒绝派活（可用 --worktree 隔离或 --allow-dirty 放行）
+#   - 支持 --worktree：直接启用 Codex 原生托管 Git worktree 隔离执行
 #   - 使用 -o 仅返回 session_id + git diff --stat + 最终结论（全量日志落盘，省 80%+ Claude 上下文）
+#   - 执行前后检测 HEAD 漂移，防止子 Agent 擅自提交或切分支
 #   - 支持 --effort / --xhigh / --high / --resume，无需环境变量前缀，永久命中白名单
 # 用法:
-#   codex-worker [--effort high|xhigh] [--model <模型>] <工作树目录> "<任务>"
-#   codex-worker --resume <会话ID> <工作树目录> "<追加指令>"
+#   codex-worker [--worktree] [--allow-dirty] [--effort high|xhigh] [--model <模型>] <目录> "<任务>"
+#   codex-worker --resume <会话ID> <目录> "<追加指令>"
 
 EFFORT="${CODEX_EFFORT:-xhigh}"
 MODEL="${CODEX_MODEL:-}"
 RESUME_ID=""
+USE_WORKTREE=0
+ALLOW_DIRTY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --worktree)
+      USE_WORKTREE=1
+      shift
+      ;;
+    --allow-dirty)
+      ALLOW_DIRTY=1
+      shift
+      ;;
     --resume)
       RESUME_ID="${2:?请提供会话 ID}"
       shift 2
@@ -49,15 +62,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-WORKDIR="${1:?用法: codex-worker [--effort high|xhigh] [--resume <会话ID>] <工作树目录> '<任务>'}"
+WORKDIR="${1:?用法: codex-worker [--worktree] [--allow-dirty] [--effort high|xhigh] [--resume <会话ID>] <工作树目录> '<任务>'}"
 TASK="${2:?请提供任务描述}"
 
 CODEX_BIN="$(command -v codex || true)"
-if [[ -z "$CODEX_BIN" && -n "${APPDATA:-}" ]]; then
-  CANDIDATE="$(cygpath -u "${APPDATA}\\npm\\codex" 2>/dev/null || true)"
-  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
-    CODEX_BIN="$CANDIDATE"
-  fi
+if [[ -z "$CODEX_BIN" && -x "/c/Users/${USERNAME:-$USER}/AppData/Roaming/npm/codex" ]]; then
+  CODEX_BIN="/c/Users/${USERNAME:-$USER}/AppData/Roaming/npm/codex"
 fi
 if [[ -z "$CODEX_BIN" ]]; then
   echo "错误：未找到 codex CLI，请先运行 npm install -g @openai/codex 并登录 ChatGPT Plus。" >&2
@@ -67,6 +77,39 @@ fi
 MODEL_ARGS=()
 if [[ -n "$MODEL" ]]; then
   MODEL_ARGS=(-m "$MODEL")
+fi
+
+WORKTREE_ARGS=()
+if [[ "$USE_WORKTREE" -eq 1 && -z "$RESUME_ID" ]]; then
+  WORKTREE_ARGS=(--worktree)
+fi
+
+cd "$WORKDIR"
+
+IS_GIT_REPO=0
+HEAD_BEFORE=""
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IS_GIT_REPO=1
+  HEAD_BEFORE="$(git rev-parse HEAD 2>/dev/null || true)"
+fi
+
+if [[ "$USE_WORKTREE" -eq 1 && "$IS_GIT_REPO" -eq 0 ]]; then
+  echo "错误：--worktree 需要在 Git 仓库目录内使用（当前目录不是 Git 仓库: ${WORKDIR}）。" >&2
+  exit 1
+fi
+
+# 脏目录拦截：仅在非 --resume、非 --worktree、非 --allow-dirty 且位于 Git 仓库时生效
+if [[ "$IS_GIT_REPO" -eq 1 && -z "$RESUME_ID" && "$USE_WORKTREE" -eq 0 && "$ALLOW_DIRTY" -eq 0 ]]; then
+  DIRTY_LIST="$(git status --porcelain 2>/dev/null || true)"
+  if [[ -n "$DIRTY_LIST" ]]; then
+    DIRTY_COUNT="$(printf '%s\n' "$DIRTY_LIST" | awk 'END{print NR}')"
+    echo "错误：工作目录存在 ${DIRTY_COUNT} 处未提交改动，已拦截派活以避免改动混杂。" >&2
+    echo "可选处理：" >&2
+    echo "  1. 加 --worktree（使用 Codex 原生托管隔离工作树，不碰当前目录）" >&2
+    echo "  2. 切换到干净的 Git worktree 目录后再派活" >&2
+    echo "  3. 确认需就地叠加修改时，加 --allow-dirty 强制继续" >&2
+    exit 1
+  fi
 fi
 
 TMP_BASE="${TMPDIR:-/tmp}"
@@ -82,17 +125,17 @@ else
   LAST_MSG_WIN="$LAST_MSG_FILE"
 fi
 
-cd "$WORKDIR"
-
 RC=0
 if [[ -n "$RESUME_ID" ]]; then
+  # 接续历史会话时沿用原会话配置
   printf '%s\n' "$TASK" | "$CODEX_BIN" exec resume "$RESUME_ID" -o "$LAST_MSG_WIN" - >"$LOG_FILE" 2>&1 || RC=$?
 else
-  WRAPPED_TASK="[执行约束：独立完成编码与本地自测，严禁调用外部递归规划 MCP，交回时精简列出改动文件、测试结果与边界假设]
+  WRAPPED_TASK="[执行约束：仅在授权目录内独立完成编码与本地自测，禁止擅自 git commit/切分支，禁止反向递归调用其他外部 Agent；交回时精简列出改动文件、测试结果与边界假设]
 
 ${TASK}"
   "$CODEX_BIN" exec \
     "${MODEL_ARGS[@]}" \
+    "${WORKTREE_ARGS[@]}" \
     -c "model_reasoning_effort=\"${EFFORT}\"" \
     -s workspace-write \
     --approve-for-me \
@@ -115,9 +158,14 @@ fi
 
 echo "=== codex-worker 回执 ==="
 echo "session_id: ${SESSION_ID:-unknown}"
+echo "worktree_mode: $([[ "$USE_WORKTREE" -eq 1 ]] && echo 'managed(--worktree)' || echo 'in-place')"
 echo "full_log: ${LOG_FILE_WIN}"
 
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if [[ "$IS_GIT_REPO" -eq 1 && "$USE_WORKTREE" -eq 0 ]]; then
+  HEAD_AFTER="$(git rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "$HEAD_BEFORE" && -n "$HEAD_AFTER" && "$HEAD_BEFORE" != "$HEAD_AFTER" ]]; then
+    echo "[告警] 目标目录 HEAD 发生变更 (${HEAD_BEFORE:0:8} -> ${HEAD_AFTER:0:8})，请检查是否擅自提交或切分支！"
+  fi
   DIFF_STAT="$(git diff --stat 2>/dev/null || true)"
   if [[ -n "$DIFF_STAT" ]]; then
     echo "=== git diff --stat ==="

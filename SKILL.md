@@ -1,21 +1,26 @@
 ---
 name: claude-swarm-workbench
-description: Set up and operate a three-model Agent Workbench using Claude Code Desktop as orchestrator, Gemini (Antigravity CLI) as read-only architect & UX copy advisor, and OpenAI Codex CLI as sandboxed backend worker & two-tier code reviewer on Windows (no WSL 2 required).
+description: Set up and operate a Dual-Harness Agent Workbench pairing Claude Code Desktop and OpenAI Codex CLI (with Gemini via Antigravity CLI as read-only advisor) on Windows (no WSL 2 required), featuring default-solo execution, on-demand workbench skill orchestration, shared AGENTS.md, and worktree/dirty-dir guardrails.
 ---
 
 # Claude Swarm Workbench Skill
 
-Use this skill when the user wants to set up, troubleshoot, or operate a **multi-model AI coding workbench** centered on **Claude Code Desktop** (Orchestrator & Frontend) paired with **Gemini via Antigravity CLI (`agy`)** (Read-Only Architect & UX Copy Advisor) and **OpenAI Codex CLI (`codex`)** (Sandboxed Backend Worker & P0/P1 Code Reviewer).
+Use this skill when the user wants to set up, troubleshoot, or operate a **Dual-Harness AI Coding Workbench** pairing **Claude Code Desktop** (architectural planning, multi-file refactors, frontend/UX, `SKILL.md`/Hooks) and **OpenAI Codex CLI** (snappy Rust runtime, native `AGENTS.md`, managed `--worktree`, local-to-cloud `--cloud`), assisted by **Gemini via Antigravity CLI (`agy`)** (strictly read-only architect, log compressor & UX copy advisor).
 
 ---
 
-## Architecture & Role Division
+## Architecture & Dual-Harness Pairing
 
 | Role | Tool / CLI | Strength | Boundary |
 | :--- | :--- | :--- | :--- |
-| **Orchestrator & Frontend Lead** | Claude Code Desktop (`Code` tab) | Best harness, UI/UX aesthetics, holistic integration | Plans, builds frontend, verifies diffs/tests, avoids burning quota on raw logs or massive backend chunks |
-| **Independent Architect & UX Advisor** | `agy-ask` (`agy --mode plan`) | High communicability, divergent ideas, natural UX copy | Strictly **read-only** (`agy-readonly.json` denies `write_file`); never edits code directly |
-| **Backend Worker & Strict Reviewer** | `codex-worker` / `codex-review` (`codex exec`) | Rigorous execution, backend/algorithms, adversarial P0/P1 review | Sandboxed (`workspace-write` / `read-only`); output compressed via `-o` to save 80%+ Claude context |
+| **Harness A: Architect, Refactor & Frontend** | Claude Code Desktop (`Code` tab) | Planning, multi-file refactors, UI/UX aesthetics, `SKILL.md` / Hooks | Runs **solo by default**; invokes `workbench` skill on demand (never forces heavy pipeline on simple tasks) |
+| **Harness B: Fast Local/Worktree/Cloud Engineer** | OpenAI Codex CLI (`codex` / `--worktree` / `--cloud`) | Fast Rust runtime, native `AGENTS.md`, isolated worktrees, rigorous execution | Works independently in foreground OR via sandboxed scripts (`codex-ask` / `codex-worker` / `codex-review`) |
+| **Read-Only Architect & UX Copy Advisor** | `agy-ask` (`agy --mode plan`) | Divergent brainstorming, long-log compression, natural UX copy | Strictly **read-only** (`agy-readonly.json` denies `write_file`); never edits code |
+
+### Shared Truth & Cross-Harness Handoff
+* **Single Source of Truth (`AGENTS.md`)**: Shared workspace rules live in `<ProjectsRoot>/AGENTS.md` (and optional `<repo>/AGENTS.md`). `<ProjectsRoot>/CLAUDE.md` imports `@AGENTS.md` to avoid drift.
+* **On-Demand Orchestration (`~/.claude/skills/workbench/SKILL.md`)**: Multi-model dispatch rules are decoupled from global `CLAUDE.md` so simple projects stay fast and lightweight.
+* **Zero-Pollution Handoff (`.agent/HANDOFF.md`)**: Excluded automatically via `.git/info/exclude` by `session-bootstrap.mjs` so Claude Code and Codex can pass state cleanly without polluting `git status`.
 
 ---
 
@@ -35,11 +40,11 @@ Run from the repository root in PowerShell (customize `-ProjectsRoot` to your wo
 powershell -ExecutionPolicy Bypass -File ".\scripts\install-windows.ps1" -ProjectsRoot "D:\Projects"
 ```
 
-Then restart **Claude Desktop** completely so `PATH`, `CLAUDE_CODE_GIT_BASH_PATH`, and the global `SessionStart` hook take effect.
+Then restart **Claude Desktop** and **Codex** sessions so `PATH`, `CLAUDE_CODE_GIT_BASH_PATH`, `AGENTS.md`, `workbench` skill, and the `SessionStart` hook take effect.
 
 ---
 
-## Core Commands & Model / Effort Controls
+## Core Commands & Guardrails
 
 ### 1. `agy-ask` (Gemini Read-Only Advisor)
 ```bash
@@ -54,23 +59,40 @@ agy-ask --summary <dir> "<task>"
 
 # Override model / reasoning level (check available IDs with `agy models`)
 agy-ask --model gemini-4-neon-xhigh <dir> "<task>"
-agy-ask --summary --model gemini-4-neon-low <dir> "<task>"
 ```
 
-### 2. `codex-worker` (Sandboxed Backend Worker)
+### 2. `codex-ask` (Codex Read-Only Algorithm Audit & Red-Team)
 ```bash
-# Delegate self-contained backend/algorithm module with fixed interface & acceptance criteria (default effort: xhigh)
-codex-worker <worktree_dir> "<interface contract + file scope + acceptance tests>"
+# Strict read-only algorithm / data-engineering / leakage audit (default: gpt-6.2-astra + xhigh)
+codex-ask <dir> "<task + hard constraints>"
 
-# Lower effort or override model for simpler modules
+# Red-team candidate proposals (e.g., Gemini's 3 ideas) to eliminate weak options & design MVP falsification
+codex-ask --redteam <dir> "<proposals + data split & constraints>"
+codex-ask --redteam --file <evidence.md> <dir> ["<extra question>"]
+
+# Continue the same read-only session
+codex-ask --resume <session_id> <dir> "<follow-up>"
+```
+
+### 3. `codex-worker` (Sandboxed Backend Worker with Worktree & Dirty-Dir Guard)
+```bash
+# Preferred: run in a Codex-managed isolated Git worktree (never touches current working tree)
+codex-worker --worktree <repo_dir> "<interface contract + file scope + acceptance tests>"
+
+# Run in-place inside a clean Git worktree (automatically blocked if uncommitted changes exist)
+codex-worker <clean_worktree_dir> "<task>"
+
+# Escape hatch when intentionally layering edits onto a dirty working tree
+codex-worker --allow-dirty <worktree_dir> "<task>"
+
+# Lower effort / override model / resume session
 codex-worker --effort high <worktree_dir> "<task>"
-codex-worker --model gpt-6.2-astra <worktree_dir> "<task>"
-
-# Continue the same Codex session using the session_id printed in the receipt
 codex-worker --resume <session_id> <worktree_dir> "<follow-up>"
 ```
+- **Dirty-directory guard**: Blocks dispatch (`exit 1`) when running in-place on a Git repo with uncommitted changes unless `--worktree` or `--allow-dirty` is passed.
+- **HEAD drift alert**: Warns in the receipt if Codex commits or switches branches during an in-place run.
 
-### 3. `codex-review` (Two-Tier P0/P1 Code Review Gate)
+### 4. `codex-review` (Two-Tier P0/P1 Code Review Gate)
 ```bash
 # Review uncommitted changes (default effort: high)
 codex-review --uncommitted <repo_dir>
@@ -88,14 +110,10 @@ codex-review --xhigh <repo_dir> main
 
 ---
 
-## Key Engineering Pitfalls Already Solved by This Skill
+## Key Engineering Pitfalls Solved
 
 1. **Windows CRLF breaks Git Bash scripts**: All `scripts/bin/*` files are stored and installed as UTF-8 LF (`\n`).
 2. **Headless `agy` empty output**: Never combine `--disable-slash-commands` with `--mode plan`, and always pass `--settings <windows-path-to-agy-readonly.json>` (via `cygpath -w`) so read-only commands are auto-approved while `write_file` is explicitly denied.
 3. **`codex exec review` argument conflict**: `codex exec review` rejects `[PROMPT]` when combined with `--uncommitted` or `--base`. `codex-review` uses `codex exec -s read-only -o <file> -` via stdin instead, preserving custom P0/P1 rules and avoiding Windows command-line length limits.
-4. **Context bloat & permission popups**:
-   - Both Codex wrappers use `-o` (`--output-last-message`) so only `session_id`, `git diff --stat`, and the final summary enter Claude's context (full logs saved to system temp dir).
-   - Effort/model overrides use CLI flags (`--xhigh`, `--effort`, `--model`) rather than env-var prefixes (`CODEX_EFFORT=xhigh ...`), keeping `Bash(codex-review *)` allowlist matches intact.
-5. **Zero-config project onboarding without Git pollution**:
-   - `CLAUDE.md` traverses parent directories automatically (`~/.claude/CLAUDE.md` -> `<ProjectsRoot>/CLAUDE.md` -> `<project>/CLAUDE.md`).
-   - A global `SessionStart` hook (`session-bootstrap.mjs`) injects a 3-line project fingerprint, copies `.claudeignore` if missing, and adds untracked `.claudeignore` / `.claude/state.md` to `.git/info/exclude` so `git status` stays clean.
+4. **Over-orchestration & quota burn on simple tasks**: Moving multi-model rules out of global `CLAUDE.md` into an on-demand `workbench` skill keeps simple tasks fast, while `-o` output compression saves 80%+ Claude context when Codex is called.
+5. **Zero-config project onboarding without Git pollution**: `session-bootstrap.mjs` injects a 3-line project fingerprint, copies `.claudeignore` if missing, and adds `.claudeignore`, `.claude/state.md`, and `.agent/HANDOFF.md` to `.git/info/exclude`.

@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# codex-ask: 让 Codex (默认 gpt-6.2-astra + xhigh) 以严格只读模式参与算法/微调/数据处理方案研究与红蓝对抗审查
+# 特性：
+#   - 物理锁死 -s read-only，绝不修改任何代码或启动训练
+#   - 使用 -o 仅回传 session_id + 最终结论（全量日志落盘，省 80%+ Claude 上下文）
+#   - 兼容非 Git 目录（如 Kaggle/多子仓库父目录）
+# 用法:
+#   codex-ask <目录> "<任务与数据硬约束>"
+#   codex-ask --redteam <目录> "<Gemini的3个方案 + 当前数据切分与训练约束>"
+#   codex-ask --redteam --file <证据包.md> <目录> ["<补充追问>"]
+#   codex-ask --effort high --model gpt-6.2-astra <目录> "<任务>"
+#   codex-ask --resume <会话ID> <目录> "<追加问题>"
+
+MODE="research"
+MODEL="${CODEX_ASK_MODEL:-gpt-6.2-astra}"
+EFFORT="${CODEX_ASK_EFFORT:-xhigh}"
+RESUME_ID=""
+TASK_FILE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --redteam)
+      MODE="redteam"
+      shift
+      ;;
+    --research)
+      MODE="research"
+      shift
+      ;;
+    --file|-f)
+      TASK_FILE="${2:?请提供证据包文件路径}"
+      shift 2
+      ;;
+    --resume)
+      RESUME_ID="${2:?请提供会话 ID}"
+      shift 2
+      ;;
+    --effort)
+      EFFORT="${2:?请提供推理深度 (low|medium|high|xhigh)}"
+      shift 2
+      ;;
+    --xhigh)
+      EFFORT="xhigh"
+      shift
+      ;;
+    --high)
+      EFFORT="high"
+      shift
+      ;;
+    --model)
+      MODEL="${2:?请提供模型名}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+WORKDIR="${1:?用法: codex-ask [--redteam] [--file <证据包.md>] [--effort low|medium|high|xhigh] [--model <模型>] [--resume <会话ID>] <目录> ['<任务>']}"
+EXTRA_TASK="${2:-}"
+
+if [[ -n "$TASK_FILE" ]]; then
+  if command -v cygpath >/dev/null 2>&1; then
+    TASK_FILE_UNIX="$(cygpath -u "$TASK_FILE" 2>/dev/null || printf '%s' "$TASK_FILE")"
+  else
+    TASK_FILE_UNIX="$TASK_FILE"
+  fi
+  if [[ ! -r "$TASK_FILE_UNIX" ]]; then
+    echo "错误：无法读取证据包文件: $TASK_FILE" >&2
+    exit 1
+  fi
+  FILE_CONTENT="$(cat "$TASK_FILE_UNIX")"
+  if [[ -n "$EXTRA_TASK" ]]; then
+    TASK="${FILE_CONTENT}"$'\n\n'"【补充要求】"$'\n'"${EXTRA_TASK}"
+  else
+    TASK="$FILE_CONTENT"
+  fi
+else
+  TASK="${EXTRA_TASK:?请提供任务描述，或使用 --file <证据包.md> 传入}"
+fi
+
+CODEX_BIN="$(command -v codex || true)"
+if [[ -z "$CODEX_BIN" && -n "${APPDATA:-}" ]]; then
+  CANDIDATE="$(cygpath -u "${APPDATA}\\npm\\codex" 2>/dev/null || true)"
+  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
+    CODEX_BIN="$CANDIDATE"
+  fi
+fi
+if [[ -z "$CODEX_BIN" ]]; then
+  echo "错误：未找到 codex CLI。" >&2
+  exit 1
+fi
+
+TMP_BASE="${TMPDIR:-/tmp}"
+RUN_TAG="codex-ask-$$-$(date +%s)"
+LOG_FILE="${TMP_BASE}/${RUN_TAG}.log"
+LAST_MSG_FILE="${TMP_BASE}/${RUN_TAG}.last.md"
+
+if command -v cygpath >/dev/null 2>&1; then
+  LOG_FILE_WIN="$(cygpath -w "$LOG_FILE")"
+  LAST_MSG_WIN="$(cygpath -w "$LAST_MSG_FILE")"
+else
+  LOG_FILE_WIN="$LOG_FILE"
+  LAST_MSG_WIN="$LAST_MSG_FILE"
+fi
+
+if [[ "$MODE" == "redteam" ]]; then
+  PROMPT="【角色：冷酷算法红蓝对抗审查员（严格只读，禁止改任何文件、禁止跑训练、禁止调用外部递归 MCP）】
+请基于当前仓库真实代码、数据切分与训练约束，对以下候选破局方案做【红蓝对抗证伪审查】：
+1. 逐一拷打每个方案是否存在：数据泄漏（Data Leakage）、过拟合/分布漂移风险、收益远小于实现与算力成本、或与当前评价指标数学目标矛盾（引用具体文件路径与行号，未查证标 [推测]）；
+2. 明确淘汰掉不靠谱的方案并给出一句话否决理由；
+3. 只保留最有希望的 1 个方案，补全其数学/Loss/数据流细节、最小可证伪验证脚本设计与证伪阈值（没达到该涨幅立即放弃）；
+4. 全文严格控制在 45 行以内，直奔结论。
+
+待审查内容与约束：
+${TASK}"
+else
+  PROMPT="【角色：严谨算法科学家 & 数据工程审计员（严格只读，禁止改任何文件、禁止跑训练、禁止调用外部递归 MCP）】
+请严格按以下 4 个模块输出，全文控制在 45 行以内，禁止堆砌无关背景：
+1. 前提质疑与泄漏审计：先质疑需求/清洗/CV 切分是否存在假设漏洞、目标泄漏或离线/线上指标失配（精确到文件行号，未查证标 [推测]）；
+2. 推荐方案与备选方案（最多 2 套）：写清数据变换、Loss 与指标数学对齐、微调策略与超参边界；
+3. 最小可证伪消融实验（MVP Ablation）：列出前 3 步单变量实验【改动点 | 预期收益 | 证伪阈值】；
+4. 工程风险与资源账：显存/内存粗算、最可能失败的 2 个边界及止损手段。
+
+研究任务与硬约束：
+${TASK}"
+fi
+
+cd "$WORKDIR"
+
+RC=0
+if [[ -n "$RESUME_ID" ]]; then
+  printf '%s\n' "$TASK" | "$CODEX_BIN" exec resume "$RESUME_ID" -o "$LAST_MSG_WIN" - >"$LOG_FILE" 2>&1 || RC=$?
+else
+  printf '%s\n' "$PROMPT" | "$CODEX_BIN" exec \
+    -m "$MODEL" \
+    -c "model_reasoning_effort=\"${EFFORT}\"" \
+    -s read-only \
+    --skip-git-repo-check \
+    -o "$LAST_MSG_WIN" \
+    - >"$LOG_FILE" 2>&1 || RC=$?
+fi
+
+SESSION_ID="$(grep -m1 -oE 'session id: [0-9a-fA-F-]+' "$LOG_FILE" 2>/dev/null | awk '{print $3}' || true)"
+if [[ -z "$SESSION_ID" && -n "$RESUME_ID" ]]; then
+  SESSION_ID="$RESUME_ID"
+fi
+
+if [[ "$RC" -ne 0 ]]; then
+  echo "codex-ask 执行失败 (exit=${RC}, model=${MODEL}, effort=${EFFORT})" >&2
+  echo "完整日志: ${LOG_FILE_WIN}" >&2
+  echo "=== 日志末尾 40 行 ===" >&2
+  tail -n 40 "$LOG_FILE" >&2 || true
+  exit "$RC"
+fi
+
+echo "=== codex-ask 结论 (mode=${MODE}, model=${MODEL}, effort=${EFFORT}) ==="
+echo "session_id: ${SESSION_ID:-unknown}"
+if [[ -s "$LAST_MSG_FILE" ]]; then
+  cat "$LAST_MSG_FILE"
+else
+  tail -n 40 "$LOG_FILE"
+fi
+echo ""
+echo "(full_log: ${LOG_FILE_WIN})"
+rm -f "$LAST_MSG_FILE"

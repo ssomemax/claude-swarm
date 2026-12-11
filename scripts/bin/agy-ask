@@ -45,11 +45,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SETTINGS_FILE="${SCRIPT_DIR}/agy-readonly.json"
 
 AGY_BIN="$(command -v agy || command -v agy.EXE || true)"
-if [[ -z "$AGY_BIN" && -n "${LOCALAPPDATA:-}" ]]; then
-  CANDIDATE="$(cygpath -u "${LOCALAPPDATA}\\agy\\bin\\agy.EXE" 2>/dev/null || true)"
-  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
-    AGY_BIN="$CANDIDATE"
-  fi
+if [[ -z "$AGY_BIN" && -x "/c/Users/${USERNAME:-$USER}/AppData/Local/agy/bin/agy.EXE" ]]; then
+  AGY_BIN="/c/Users/${USERNAME:-$USER}/AppData/Local/agy/bin/agy.EXE"
 fi
 if [[ -z "$AGY_BIN" ]]; then
   echo "错误：未找到 agy CLI，请先确认 Antigravity CLI 已安装并加入 PATH。" >&2

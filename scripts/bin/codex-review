@@ -49,11 +49,8 @@ WORKDIR="${1:?用法: codex-review [--xhigh] [--uncommitted] <仓库目录> [基
 BASE_BRANCH="${2:-main}"
 
 CODEX_BIN="$(command -v codex || true)"
-if [[ -z "$CODEX_BIN" && -n "${APPDATA:-}" ]]; then
-  CANDIDATE="$(cygpath -u "${APPDATA}\\npm\\codex" 2>/dev/null || true)"
-  if [[ -n "$CANDIDATE" && -x "$CANDIDATE" ]]; then
-    CODEX_BIN="$CANDIDATE"
-  fi
+if [[ -z "$CODEX_BIN" && -x "/c/Users/${USERNAME:-$USER}/AppData/Roaming/npm/codex" ]]; then
+  CODEX_BIN="/c/Users/${USERNAME:-$USER}/AppData/Roaming/npm/codex"
 fi
 if [[ -z "$CODEX_BIN" ]]; then
   echo "错误：未找到 codex CLI。" >&2
@@ -101,7 +98,7 @@ fi
 RC=0
 {
   cat <<EOF
-你是冷酷的资深代码审查员。你处于只读沙箱中，严禁调用外部递归规划 MCP，请结合仓库上下文审查以下变更：
+你是冷酷的资深代码审查员。你处于只读沙箱中，禁止反向递归调用其他外部 Agent，请结合仓库上下文审查以下变更：
 审查范围：${SCOPE_DESC}
 
 【P0 阻塞级】：仅包含会算错钱/数据损坏、越权/鉴权绕过、泄露凭据、发错外部消息、导致线上崩溃的严重问题，必须写明具体触发路径与复现条件。

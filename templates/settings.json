@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Bash(agy-ask *)",
+      "Bash(codex-ask *)",
       "Bash(codex-worker *)",
       "Bash(codex-review *)",
       "Bash(git status)",
